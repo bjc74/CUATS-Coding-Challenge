@@ -1,0 +1,232 @@
+# region imports
+from AlgorithmImports import *
+
+from sklearn.tree import DecisionTreeRegressor
+from sklearn.preprocessing import StandardScaler
+# endregion
+
+
+class AIStocksBondsRotationAlgorithm(QCAlgorithm):
+
+    def initialize(self):
+        self.set_start_date(self.end_date - timedelta(5*365))
+        self.settings.daily_precise_end_time = False
+        self.settings.seed_initial_prices = True
+
+        # Exercise 1 - Data subscriptions and universe construction
+
+        # Exercise 1.1 - Add securities
+        # TODO:
+        #   - Subscribe to BTCUSD (Bitfinex) with leverage=2 and store its symbol in self._bitcoin
+        #   - Subscribe to equities ['SPY','GLD','BND'] and store their symbols in self._equities
+        #   - Build combined universe list self._symbols = self._equities + [self._bitcoin]
+        
+        # Solution:
+        # Add securities
+        self._bitcoin = self.add_crypto("BTCUSD", market=Market.BITFINEX, leverage=2).symbol
+        self._equities = [self.add_equity(ticker).symbol for ticker in ['SPY', 'GLD', 'BND']]
+        self._symbols = self._equities + [self._bitcoin]
+
+        # Exercise 1.2 - Add FRED data for factor tickers
+        # TODO:
+        #   - Subscribe to FRED data at DAILY resolution for each factor ticker
+        #   - Store factor symbols in self._factors
+        
+        # Solution:
+        # Add FRED data
+        self._factors = [
+            self.add_data(Fred, ticker, Resolution.DAILY).symbol
+            for ticker in ['VIXCLS', 'T10Y3M', 'DFF']
+        ]
+
+        # Exercise 2 - Scheduling rebalances and warm-up
+
+        # ML model setup
+        self._model = DecisionTreeRegressor(max_depth=12, random_state=1)
+        self._scaler = StandardScaler()
+
+        # Parameters
+        self._max_bitcoin_weight = self.get_parameter("max_bitcoin_weight", 0.1)
+        lookback_years = self.get_parameter("lookback_years", 4)
+        self._lookback = timedelta(lookback_years * 365)
+
+        # Exercise 2.1 - Schedule monthly rebalance at month start and after market open
+        # TODO:
+        #   - Schedule self._rebalance to run once per month:
+        #     • month_start on a reference equity (self._equities[0])
+        #     • after_market_open by 1 minute
+        
+        # Solution:
+        # Schedule monthly rebalancing
+        self.schedule.on(
+            self.date_rules.month_start(self._equities[0]),
+            self.time_rules.after_market_open(self._equities[0], 1),
+            self._rebalance
+        )
+
+        # Exercise 2.2 - Add warm up
+        # TODO:
+        #   - Add a warm-up period (35 days) so the first rebalance has enough history
+        
+        # Solution:
+        self.set_warm_up(timedelta(35))
+    
+    def _rebalance(self):
+        if self.is_warming_up:
+            return
+
+        # Exercise 3 - Feature engineering from factor history
+        
+        # NOTE:
+        #   Exercises 3.1-3.3 are all part of the same expression.
+        #   You should implement them as one chained expression assigned
+        #   to a single variable called `factors`.
+
+        # Exercise 3.1 - Pull historical factor data
+        # TODO:
+        #   - Use self.history to request factor history
+        #   - symbols: self._factors
+        #   - lookback: self._lookback
+        #   - resolution: Resolution.DAILY
+        #   - Extract ["value"]
+        
+        # Exercise 3.2 - Convert to wide dataframe (dates x factors)
+        # TODO:
+        #   - Use .unstack(0)
+        
+        # Exercise 3.3 - Drop missing rows
+        # TODO:
+        #   - Use .dropna()
+        #
+        # Solution:
+        # Get historical factor data
+        factors = self.history(
+            self._factors,
+            self._lookback,
+            Resolution.DAILY
+        )["value"].unstack(0).dropna()
+        
+
+        # Exercise 4 - Label engineering, forward 21-day returns
+        
+        # NOTE:
+        #   Exercises 4.1 and 4.2 are all part of the same expression.
+        #   You should implement them as one chained expression assigned
+        #   to a single variable called `labels`.
+
+        # Exercise 4.1 - Pull price history (TOTAL_RETURN), unstack, drop NA
+        # TODO:
+        #   - Use self.history to request close history for self._symbols with:
+        #   - lookback: self._lookback
+        #   - resolution: Resolution.DAILY
+        #   - data_normalization_mode: DataNormalizationMode.TOTAL_RETURN
+        #   - Extract ["close"], then .unstack(0).dropna()
+        
+        # Exercise 4.2 - Make 21-day forward returns and drop NA
+        # TODO:
+        #   - Compute forward returns using:
+        #     .pct_change(21).shift(-21).dropna()
+        
+        # Solution:
+        # Calculate 21-day forward returns as labels
+        labels = self.history(
+            self._symbols,
+            self._lookback,
+            Resolution.DAILY,
+            data_normalization_mode=DataNormalizationMode.TOTAL_RETURN
+        )["close"].unstack(0).dropna().pct_change(21).shift(-21).dropna()
+        
+
+        # Exercise 5 - Model training loop, prediction filtering, weights, execution
+
+        # Exercise 5.0 - Initialise prediction container
+        # TODO:
+        #   - Create an empty pandas Series to store predictions by symbol
+        
+        # Solution:
+        # Train model and make predictions
+        prediction_by_symbol = pd.Series()
+
+        for symbol in self._symbols:
+            asset_labels = labels[symbol].dropna()
+            idx = factors.index.intersection(asset_labels.index)            
+            
+            # Exercise 5.1 - Fit scaler on training X and train the model
+            # TODO:
+            #   - Fit scaler on factors.loc[idx]
+            #   - Train model on scaled X and y = asset_labels.loc[idx]
+            
+            # Solution:
+            # Fit model
+            self._model.fit(
+                self._scaler.fit_transform(factors.loc[idx]), 
+                asset_labels.loc[idx]
+            )
+
+            # Exercise 5.2 - Predict using the latest factor row
+            # TODO:
+            #   - Transform latest factor row with the fitted scaler
+            #   - Call self._model.predict(...) and take [0]
+            
+            # NOTE:
+            #   The indexing part is provided. Focus on the ML calls.
+            #   Replace the ??? with the correct self._scaler / self._model calls.
+            #   prediction = ???.predict(???.transform([factors.iloc[-1]]))[0]
+            
+            # Solution:
+            # Predict
+            prediction = self._model.predict(self._scaler.transform([factors.iloc[-1]]))[0]
+
+            # Exercise 5.3 - Keep only positive predictions
+            # TODO:
+            #   - If prediction > 0, store it in prediction_by_symbol.loc[symbol]
+            
+            # Solution:
+            if prediction > 0:
+                prediction_by_symbol.loc[symbol] = prediction
+
+        # Exercise 5.4 - Convert predictions into weights, normalising and applying leverage multiplier
+        # TODO:
+        #   - Convert prediction_by_symbol into weights proportional to prediction values
+        #   - Multiply by 1.5 for gross exposure scaling
+        
+        # Solution:
+        # Calculate weights
+        weight_by_symbol = (
+            1.5 * prediction_by_symbol / prediction_by_symbol.sum()
+        )
+
+        # Exercise 5.5 - Renormalise equities after capping BTC 
+        #  If BTC is in weights and exceeds max, cap it to self._max_bitcoin_weight
+        # TODO:
+        #   - If BTC is in weights and exceeds max, cap it to self._max_bitcoin_weight
+        #   - Then fill in one line to rescale equity weights proportionally and apply a 1.5× exposure multiplie
+        
+        # Solution:
+        # Cap Bitcoin weight
+        if (self._bitcoin in weight_by_symbol
+            and weight_by_symbol.loc[self._bitcoin] > self._max_bitcoin_weight):
+            # cap BTC
+            weight_by_symbol.loc[self._bitcoin] = self._max_bitcoin_weight
+            # identify equities still present in weights
+            equities = [s for s in self._equities if s in weight_by_symbol]
+            equity_weights = weight_by_symbol.loc[equities]
+
+            # Solution:
+            weight_by_symbol.loc[equities] = 1.5 * equity_weights / equity_weights.sum()
+
+        # Exercise 5.6 - Create PortfolioTarget and call set_holdings
+        # TODO:
+        #   - Create list of PortfolioTarget(symbol, weight) for each item in weight_by_symbol
+        #   - Call self.set_holdings(targets, True)
+        
+        # Solution:
+        # Execute trades
+        targets = [
+            PortfolioTarget(symbol, weight)
+            for symbol, weight in weight_by_symbol.items()
+        ]
+        self.set_holdings(targets, True)
+    
+    def on_warmup_finished(self):
+        self._rebalance()

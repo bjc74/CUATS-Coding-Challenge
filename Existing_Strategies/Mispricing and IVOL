@@ -1,0 +1,204 @@
+#region imports
+from AlgorithmImports import *
+import statsmodels.api as sm
+from project import data_tools
+#endregion
+
+class MispricingAndIdiosyncraticVolatilityEffectInStocks(QCAlgorithm):
+
+    def Initialize(self) -> None:
+        self.SetStartDate(2002, 1, 1)
+        self.SetCash(100000)
+        
+        self.tickers_to_ignore: List[str] = ['ADC']
+
+        self.data: Dict[Symbol, data_tools.SymbolData] = {}
+        self.weights: Dict[str, float] = {}
+        
+        self.period: int = 21 # need n daily prices
+        self.leverage: int = 10
+        self.quantile: int = 4
+        self.max_missing_days = 5
+        
+        self.fama_french_data: Dict[str, RollingWindow] = {
+            'market': RollingWindow[float](self.period - 1),
+            'size': RollingWindow[float](self.period - 1),
+            'value': RollingWindow[float](self.period - 1)
+        }
+        
+        # Exercise 1.1 - TODO: add market and custom data
+        # - Add daily 'SPY' equity and store its Symbol as `market`
+        # - Add Fama-French 3-factor custom data using `data_tools.QuantpediaFamaFrench`
+        # - Add mispricing score custom data using `data_tools.QuantpediaMispScore`
+        # Hint: use `self.AddEquity` and `self.AddData`
+        market = # ...
+        self.fama_french_symbol = # ...
+        self.misp_score_symbol = # ...
+
+        market: Symbol = self.AddEquity('SPY', Resolution.Daily).Symbol
+        self.fama_french_symbol: Symbol = self.AddData(data_tools.QuantpediaFamaFrench, 'fama_french_3_factor', Resolution.Daily).Symbol
+        self.misp_score_symbol: Symbol = self.AddData(data_tools.QuantpediaMispScore, 'MISP_SCORE', Resolution.Daily).Symbol
+        
+        self.selection_flag: boll = False
+        self.UniverseSettings.Leverage = self.leverage
+        self.UniverseSettings.Resolution = Resolution.Daily
+        self.AddUniverse(self.FundamentalSelectionFunction)
+        self.settings.daily_precise_end_time = False
+        self.Settings.MinimumOrderMarginPortfolioPercentage = 0.
+        self.Schedule.On(self.DateRules.MonthStart(market), self.TimeRules.BeforeMarketClose(market, 0), self.Selection)
+        
+        # warm up fama french values for idiosyncratic volatility
+        self.SetWarmup(self.period, Resolution.Daily)
+
+    def OnSecuritiesChanged(self, changes: SecurityChanges) -> None:
+        for security in changes.AddedSecurities:
+            security.SetFeeModel(data_tools.CustomFeeModel())
+
+    def FundamentalSelectionFunction(self, fundamental: List[Fundamental]) -> List[Symbol]:
+        # update prices on daily basis
+        for stock in fundamental:
+            ticker: str = stock.Symbol.Value
+            
+            if ticker in self.data:
+                self.data[ticker].update_closes(stock.AdjustedPrice)
+        
+        custom_data_last_update_date: Dict[Symbol, datetime.date] = data_tools.LastDateHandler.get_last_update_date()
+
+        # custom data is still comming in
+        if any(self.Securities[x].GetLastData() and self.Time.date() > custom_data_last_update_date[x] for x in [self.fama_french_symbol, self.misp_score_symbol]):
+            return Universe.Unchanged
+
+        # rebalance monthly, when fama french data are ready
+        if not self.selection_flag or not self.fama_french_data['market'].IsReady or \
+            not self.fama_french_data['size'] or not self.fama_french_data['value'].IsReady:
+            return Universe.Unchanged
+        
+        # Exercise 2.1 - TODO: filter stocks with valid mispricing data
+        # Build a list `selected` of Fundamental objects that:
+        # - Has fundamental data, hint: use `HasFundamentalData`
+        # - non-zero market cap
+        # - Ticker already in `self.data` (so to have mispricing & prices)
+        # - Ticker not in `self.tickers_to_ignore`
+        selected: List[Fundamental] = #...
+
+        misp_score: Dict[Fundamental, float] = {}
+        idiosyncratic_vol: Dict[Fundamental, float] = {}
+        
+        # Exercise 2.2 - TODO: prepare Fama-French factor matrix for regression
+        # write `regression_x` as a list of three lists with the recent daily factor returns:
+        #   - market factor returns
+        #   - size factor returns
+        #   - value factor returns
+        # Each inner list should be ordered in time, consistent with stock daily returns
+        regression_x: List[List[float]] = # ...
+        
+        for stock in selected:
+            ticker: str = stock.Symbol.Value
+            
+            if not self.data[ticker].is_ready():
+                continue
+            
+            # Exercise 3.1 - TODO: compute idiosyncratic volatility and mispricing input
+            # - compute daily stock returns using 
+            # - multiple linear regression of these returns on `regression_x` using `self.MultipleLinearRegression()` defined below
+            # - compute idiosyncratic volatility
+            # - misspricing data
+            
+            daily_returns = # ...
+            regression_model = # ...
+            idiosyncratic_vol[stock] = #...
+            misp_score[stock] = #...
+
+        # make sure there are enough data for two quantile selections
+        if len(idiosyncratic_vol) < self.quantile ** 2 or len(misp_score) < self.quantile ** 2:
+            return Universe.Unchanged
+
+        # Exercise 4.1 - TODO: sort by mispricing then idiosyncratic volatility
+        # first sort stocks by mispricing score 
+        quantile = int(len(misp_score) / self.quantile)
+        sorted_by_misp_score = # ...
+
+        # take the highest mispricing quantile
+        highest_misp_score_quantile = # ...
+
+        # within the highest mispricing quantile, buy the portfolio with the lowest idiosyncratic volatility
+        # and sell the portfolio with the highest idiosyncratic volatility
+        
+        # sort by idiosyncratic volatility
+        sorted_by_idio_vol = # ...
+        
+        quantile = int(len(sorted_by_idio_vol) / self.quantile)
+        long = # ...
+        short = # ...
+
+        # Exercise 4.2 - TODO: compute value-weighted long and short portfolio weights
+        # For both `long` and `short`:
+        #   - Compute the sum of MarketCap 
+        #   - Assign value weights proportional to MarketCap.
+        #   - Use +1 for the long and -1 for the short (hint: ((-1)**i))
+        for i, portfolio in enumerate([long, short]):
+            mc_sum: float = # ...
+            for stock in portfolio:
+                # (weights across long + short will sum to 0)
+                self.weights[stock.Symbol] = #...
+                
+
+        
+        return list(self.weights.keys())   
+        
+    def OnData(self, slice: Slice) -> None:
+        # Exercise 5.1 - TODO: update Fama-French factor rolling windows on a daily basis
+        # When new Fama-French data arrives for `self.fama_french_symbol`,
+        # add the 3 daily factor returns into `self.fama_french_data`
+        if slice.contains_key(self.fama_french_symbol) and slice[self.fama_french_symbol]:
+            # ...
+
+        # Exercise 5.2 - TODO: update mispricing scores from custom data
+        # 1. Extract the list of tickers from the custom data row by the 'tickers' key
+        # 2. For each ticker:
+        #    - check if `self.data[ticker]` exists; if not, create `data_tools.SymbolData(self.period)` 
+        #    - Read the mispricing score value from the custom data row
+        #    - Call `update_misp_score` on the corresponding SymbolData
+        if slice.contains_key(self.misp_score_symbol) and slice[self.misp_score_symbol]:
+            tickers = #...
+            for ticker in tickers:
+                if ticker not in self.data:
+                    #...
+                misp_score_value = #...
+                self.data[ticker] #...
+            
+        
+        # update misp_score values   
+        if slice.contains_key(self.misp_score_symbol) and slice[self.misp_score_symbol]:
+            tickers = [x for x in slice[self.misp_score_symbol].get_Item('tickers')]
+            
+            for ticker in tickers:
+                if ticker not in self.data:
+                    self.data[ticker] = data_tools.SymbolData(self.period)
+                    
+                misp_score_value = slice[self.misp_score_symbol].get_Item(ticker)
+                self.data[ticker].update_misp_score(misp_score_value)
+        
+        # rebalance monthly
+        if not self.selection_flag:
+            return
+        self.selection_flag = False
+        
+        # trade execution
+        portfolio: List[PortfolioTarget] = [PortfolioTarget(symbol, w) for symbol, w in self.weights.items() if slice.contains_key(symbol) and slice[symbol]]
+        self.SetHoldings(portfolio, True)
+        self.weights.clear()
+        
+    def MultipleLinearRegression(self, x: np.ndarray, y: np.ndarray):
+        # Exercise 6 - TODO: write an OLS regressor using statsmodels.api
+        # - make sure `x` (list of factor series) is a 2D numpy array with shape (n_obs, n_factors)
+        # - Add intercept term
+        # - Fit an OLS model 
+        # - return the fitted result object.
+        # ...
+        return ...
+        
+        
+    def Selection(self) -> None:
+        self.selection_flag = True
+

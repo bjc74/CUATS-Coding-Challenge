@@ -1,0 +1,85 @@
+from AlgorithmImports import *
+
+class VolatilityRiskPremiumEffect(QCAlgorithm):
+
+    def Initialize(self):
+        self.SetStartDate(2012, 1, 1)
+        self.SetCash(100000)
+        
+        #TODO: Exercise 1.1
+        # add data as SPY with minute resolution and 5-times leverage
+        data = self.AddEquity("SPY", Resolution.Minute)
+        data.SetLeverage(5)
+        self.symbol = data.Symbol
+        
+        #TODO: Exercise 1.2
+        # add option as SPY options with minute resolution
+        # filter options based on the following criteria:
+        # contracts with strikes between (market price - 20, market price + 20)
+        # contracts which expires more than 25 days but no longer than 35 days
+        option = self.AddOption("SPY", Resolution.Minute)
+        option.SetFilter(-20, 20, 25, 35)
+        
+        self.last_day = -1
+        
+    def OnData(self,slice):
+        # Check once a day.
+        if self.Time.day == self.last_day:
+            return
+        self.last_day = self.Time.day
+            
+        for i in slice.OptionChains:
+            chains = i.Value
+
+            # if nothing is invested, start a new trade
+            if not self.Portfolio.Invested:
+                #TODO: Exercise 2.1 - divide option chains into call and put options 
+                # define two lists of filtered calls and puts, respectively
+                calls = list(filter(lambda x: x.Right == OptionRight.Call, chains))
+                puts = list(filter(lambda x: x.Right == OptionRight.Put, chains))
+                
+                # check if lists are empty
+                if not calls or not puts: return
+            
+                underlying_price = self.Securities[self.symbol].Price
+                
+                # determine expiration date nearly one month
+                expiries = [i.Expiry for i in puts]
+                #TODO: Exercise 3.1 
+                # find the expiry date closest to 30 calendar days from the current algorithm date.
+                expiry = min(expiries, key=lambda x: abs((x.date()-self.Time.date()).days-30))
+                
+                #TODO: Exercise 3.2 
+                # find the strike price closest to the current underlying asset price
+                strikes = [i.Strike for i in puts]
+                strike = min(strikes, key=lambda x: abs(x-underlying_price))
+                
+                #TODO: Exercise 3.3 
+                # find the strike price closest to 15% out-of-the-money
+                otm_strike = min(strikes, key = lambda x:abs(x - float(0.85) * underlying_price))
+        
+                atm_call = [i for i in calls if i.Expiry == expiry and i.Strike == strike]
+                atm_put = [i for i in puts if i.Expiry == expiry and i.Strike == strike]
+                otm_put = [i for i in puts if i.Expiry == expiry and i.Strike == otm_strike]
+
+                # if all 3 types of options available
+                if atm_call and atm_put and otm_put:
+                    options_q = int(self.Portfolio.MarginRemaining / (underlying_price * 100))
+
+                    #TODO: Exercise 4.1
+                    # sell at-the-money straddle and buy 15% out-of-the-money put
+                    # same number of contracts for each type
+                    self.Sell(atm_call[0].Symbol, options_q)
+                    self.Sell(atm_put[0].Symbol, options_q)
+                    self.Buy(otm_put[0].Symbol, options_q)
+                    
+                    #TODO: Exercise 4.2
+                    # invest the remaining cash in the index.
+                    self.SetHoldings(self.symbol, 1)
+
+
+            invested = [x.Key for x in self.Portfolio if x.Value.Invested]
+            #TODO: Exercise 5 - consider what is inside invested
+            # if all options expire, close position and liquidate everything
+            if len(invested) == 1:
+                self.Liquidate(self.symbol)

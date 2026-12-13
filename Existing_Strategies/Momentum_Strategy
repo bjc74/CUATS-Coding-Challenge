@@ -1,0 +1,380 @@
+from AlgorithmImports import *
+
+class VM_Monthly_Scaffold(QCAlgorithm):
+
+    def Initialize(self):
+        # Basic settings
+        self.SetStartDate(2014, 1, 1)
+        self.SetEndDate(2024, 12, 31)
+        self.SetCash(100000)
+
+        ### Parameters
+        # init rebalance trigger 
+        self.rebalance_flag = False            
+
+        # define Universe - he exact 12 assets from the paper
+        self.ASSETS_12 = [
+        "SPY","MDY","EWU","EWJ", "EEM","VNQ","IEF","LQD", "HYG","BNDX","IGOV","BIL"]
+
+        # Exercise 1 TODO: add assets to the current_universe set()
+        # use the add_equity method with daily resolution 
+        self.symbols = [ self.add_equity(asset, Resolution.DAILY).Symbol for asset in self.ASSETS_12 ]
+        self.current_universe = set(self.symbols)  # fixed I
+
+        # Map each asset to its local 1M LIBOR bucket c(i)
+        # (as in paper Exhibit (3): EM -> US LIBOR; EFA -> DE proxy for EUR area)
+        self.asset_bucket = {
+            self.Symbol("SPY"):  "US",
+            self.Symbol("MDY"):  "US",
+            self.Symbol("EWU"):  "UK",
+            self.Symbol("EWJ"):  "JP",
+            self.Symbol("EEM"):  "US",   # EM uses US rf
+            self.Symbol("VNQ"):  "US",
+
+            self.Symbol("IEF"):  "US",
+            self.Symbol("LQD"):  "US",
+            self.Symbol("HYG"):  "US",
+            self.Symbol("BNDX"): "DE",   # DE gov proxy
+            self.Symbol("IGOV"): "JP",   # JP gov proxy
+            self.Symbol("BIL"):  "US",
+        }
+
+        self.asset_yield_adj = {
+            "SPY":  0.0,
+            "MDY":  0.0,
+            "EWU":  0.0,
+            "EWJ":  0.0,
+            "EEM":  0.01,
+            "VNQ":  0.02,
+
+            "IEF":  0.01,
+            "LQD":  0.02,
+            "HYG":  0.06,
+            "BNDX": 0.01,
+            "IGOV": 0.01,
+            "BIL":  0.0,
+        }
+
+        # 2) Schedule monthly rebalance: set a flag; actual trading runs in OnData
+        self.Schedule.On(
+            self.DateRules.MonthEnd("SPY"),
+            self.TimeRules.AfterMarketOpen("SPY", 5),
+            self.SetRebalanceFlag
+        )
+
+        # Benchmark for reporting
+        self.SetBenchmark("SPY")
+
+    # Exercise 2 TODO: write a Scheduling helper
+    def SetRebalanceFlag(self):
+        # at scheduled date and time, trigger rebalance
+        self.rebalance_flag = True
+
+
+    # ---- Main event loop ----
+    def OnData(self, data: Slice):
+        # Exercise 3 TODO: check if need to rebalance
+        # if at rebalance, continue
+        # if not, quit
+        if not self.rebalance_flag:
+            return
+
+        # Exercise 4 TODO: check if it's end of month using the function _is_month_end_bar():
+        # if not, quit
+        if not self._is_month_end_bar():
+            self.rebalance_flag = False
+            return
+        
+        # Exercise 5 TODO: check if history data exists by checking attribute "hist" of self
+        # if not, call function _warmup_history() to warm up
+        if not hasattr(self, "hist"):
+            self._warmup_history()
+        
+        # --- Resample to month-end closes and compute signals ---
+        # Exercise 6 TODO: resampling the fetched historical data df montly
+        # take the LAST price of the month, and remove fully empty entries
+        closes_m = self.hist.resample("M").last().dropna(how="all")
+        self.closes_m = closes_m
+
+        if not hasattr(self, "rf_m"):
+            self._init_rf_panel_placeholder(self.closes_m)
+
+        raw_momentum = self._compute_raw_momentum(self.closes_m)
+        M1_t    = raw_momentum["M1_t"]        # 1M excess return (current)
+        M12_1_t = raw_momentum["M12_1_t"]     # 12-1 momentum (sum of prior 11 months)
+
+        adj_value = self._compute_adj_yields(self.closes_m, winsorize=True)
+        V_t = adj_value["V_t"]             # value = (Y - rf) - hurdle
+
+        # --- Align cross-sections (intersection of available symbols) ---
+        idx = set(M1_t.index).intersection(M12_1_t.index).intersection(V_t.index)
+        if len(idx) < 4:
+            # Not enough names to form quartiles safely
+            self.Debug(f"[{self.Time.date()}] Skip: only {len(idx)} valid names")
+            self.rebalance_flag = False
+            return
+
+        # EXERCISE 7 TODO: extract entries with given indices in idx for cross-sectional data
+        M1_cs    = M1_t.loc[list(idx)]
+        M12_1_cs = M12_1_t.loc[list(idx)]
+        V_cs     = V_t.loc[list(idx)]
+
+        # --- Rank each signal (1 = best). Use descending so higher signal => better (rank=1) ---
+        r_m1    = M1_cs.rank(ascending=False, method="min")
+        r_m12   = M12_1_cs.rank(ascending=False, method="min")
+        r_val   = V_cs.rank(ascending=False, method="min")
+
+        # scoring: weighted sum of ranks (the lower the better)
+        S = 0.25 * r_m1 + 0.25 * r_m12 + 0.50 * r_val
+
+        # --- Pick top/bottom quarter by combined score S (low S = good = long) ---
+        n = len(S)
+        k = max(1, n // 4)  # quarter size
+        S_sorted = S.sort_values()  # ascending: best first
+
+        # EXERCISE 8 TODO: fill in the long and short assets
+        longs  = list(S_sorted.index[:k])
+        shorts = list(S_sorted.index[-k:])
+
+        # --- Build equal-weight long/short portfolio ---
+        w_long  = 1.0 / k
+        w_short = -1.0 / k
+
+        # EXERCISE 9 TODO: write a dictionary with {symbol: weight}
+        targets = {}
+        for sym in longs:
+            targets[sym] = w_long
+        for sym in shorts:
+            targets[sym] = w_short
+
+        # Place orders via SetHoldings (skip if data not ready)
+        for sym, w in targets.items():
+            if data.ContainsKey(sym) and data[sym] and data[sym].Price > 0:
+                self.SetHoldings(sym, w)
+
+        # Flatten anything currently invested but not in target lists
+        target_set = set(longs) | set(shorts)
+        for sym in list(self.current_universe):
+            # Exercise 10 TODO: check for existing asset not among the latest target_set, liquidate them
+            if sym not in target_set and self.Portfolio[sym].Invested:
+                self.Liquidate(sym)
+
+        # complete rebalance for this month
+        self.rebalance_flag = False
+
+
+    # --- Add these helpers inside the class ---
+
+    def _init_rf_panel_placeholder(self, closes_m: pd.DataFrame):
+        """
+        Build self.rf_m from BIL's month-over-month return as a cash proxy.
+        Applies the same monthly rf to all buckets: US, UK, JP, DE.
+        Requires BIL to be in the universe
+        """
+        idx = closes_m.index
+        buckets = ["US", "UK", "JP", "DE"]
+
+        # If BIL isn't present for some reason, fall back to zeros 
+        bil_syms = [c for c in closes_m.columns if getattr(c, "Value", str(c)) == "BIL"]
+        if not bil_syms:
+            self.rf_m = pd.DataFrame(0.0, index=idx, columns=buckets, dtype=float)
+            return
+
+        bil = bil_syms[0]                             # Symbol for BIL
+        bil_prices_m = closes_m[bil].astype(float)
+        rf_m_us = bil_prices_m.pct_change()           # monthly decimal return from price
+
+        # Copy the same rf to all four buckets
+        rf_m = pd.DataFrame(index=idx, columns=buckets, dtype=float)
+        for k in buckets:
+            rf_m[k] = rf_m_us
+
+        # forward-fill to avoid NaN month
+        rf_m = rf_m.ffill()
+
+        self.rf_m = rf_m
+    
+
+    def _rf_per_asset_panel(self, idx, cols):
+        """
+        Build an rf panel (DataFrame) shaped like closes_m:
+        rows = month-ends `idx`, columns = asset symbols `cols`.
+        Uses self.rf_m: a monthly risk-free DataFrame with columns named by country/currency keys,
+        and self.asset_bucket: dict {Symbol -> country/currency key}.
+        If rf is missing, falls back to zeros (safe default).
+        """
+        # Safe defaults
+        if not hasattr(self, "rf_m"):
+            # fallback: zero RF; replace with monthly RF later
+            rf_base = pd.DataFrame(0.0, index=idx, columns=["BASE"])
+            bucket_for = {c: "BASE" for c in cols}
+        else:
+            rf_base = self.rf_m.reindex(idx)
+            # Expect to set: self.asset_bucket = {symbol: "US", "EU", ...}
+            bucket_for = getattr(self, "asset_bucket", {c: rf_base.columns[0] for c in cols})
+
+        out = pd.DataFrame(index=idx, columns=cols, dtype=float)
+        for c in cols:
+            key = bucket_for.get(c, rf_base.columns[0])
+            if key not in rf_base.columns:
+                # unseen bucket → use first available column as fallback
+                key = rf_base.columns[0]
+            out[c] = rf_base[key].values
+        return out
+
+    def _compute_raw_momentum(self, closes_m: pd.DataFrame):
+        """
+        Returns a dict of pandas objects:
+        - 'x_panel'        : panel of monthly excess returns x_{i,t}
+        - 'M1_t'           : Series of current-month x_{i,t}
+        - 'M12_1_panel'    : panel of 12-1 momentum (sum of past 11 x's, excluding current month)
+        - 'M12_1_t'        : Series of current cross-section for 12-1 momentum
+        """
+        # 1) Simple monthly returns from month-end closes
+        # EXERCISE 10 TODO: compute rate of change on assets close price
+        R = closes_m.pct_change()
+
+        # 2) Risk-free panel aligned by asset bucket
+        rf_panel = self._rf_per_asset_panel(closes_m.index, closes_m.columns)
+
+        # 3) Excess returns x_{i,t} = R_{i,t} - rf_{c(i),t}
+        x = R - rf_panel
+
+        # 4) EXERCISE 11 TODO: get the current 1-month momentum (current), and remove nans
+        # Also, build a dataframe to compute 12-1 momentum as 11-month sum of PRIOR months' x (exclude current)
+        # then get the current 12-1 momentum and remove nans
+        M1_t = x.iloc[-1].dropna()
+        M12_1_panel = x.shift(1).rolling(11, min_periods=8).sum()
+        M12_1_t = M12_1_panel.iloc[-1].dropna()
+        
+
+        return {
+            "x_panel": x,
+            "M1_t": M1_t,
+            "M12_1_panel": M12_1_panel,
+            "M12_1_t": M12_1_t
+        }
+
+    def _rolling_ttm_div_yield(self, month_ends: pd.DatetimeIndex, cols) -> pd.DataFrame:
+        """
+        Y_{i,t} proxy: TTM cash distributions / price_t, aligned to month-ends.
+        Works even if no dividend data are present (returns zeros).
+        """
+        lookback_days = 400
+
+        # Pull Dividend history as an *enumerable of DataDictionary[Dividend]* (no len()).
+        div_enum = self.History[Dividend](list(self.current_universe), lookback_days, Resolution.Daily)
+
+        # Flatten to rows: (time, symbol, distribution). If empty → zeros.
+        rows = []
+        for dd in div_enum:                    # dd is DataDictionary[Dividend]
+            for sym, dv in dd.items():         # dv is Dividend
+                rows.append((dv.EndTime, sym, float(dv.Distribution)))
+
+        if not rows:
+            return pd.DataFrame(0.0, index=month_ends, columns=cols, dtype=float)
+
+        # Wide pivot: daily cash distributions per symbol
+        df_div = (pd.DataFrame(rows, columns=["time", "symbol", "distribution"])
+                    .pivot(index="time", columns="symbol", values="distribution")
+                    .fillna(0.0))
+
+        # Align to daily price index if available (helps resampling coverage)
+        if hasattr(self, "hist") and isinstance(self.hist, pd.DataFrame) and len(self.hist) > 0:
+            df_div = df_div.reindex(self.hist.index).fillna(0.0)
+
+        # Month-end sum, then 12m rolling sum
+        cash_m = df_div.resample("M").sum()
+        cash_m_ttm = cash_m.rolling(12, min_periods=6).sum()
+
+        # Month-end prices aligned to the same index
+        price_m = self.closes_m.reindex(cash_m_ttm.index).ffill()
+
+        # TTM yield
+        Y = (cash_m_ttm / price_m).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+
+        # Ensure columns are the Symbol objects in `cols`
+        if not all(isinstance(c, Symbol) for c in Y.columns):
+            map_val_to_sym = {c.Value: c for c in cols}
+            Y = Y.rename(columns=lambda x: map_val_to_sym.get(getattr(x, "Value", str(x)), x))
+
+        # Final align
+        Y = Y.reindex(index=month_ends, columns=cols).fillna(0.0)
+        return Y
+
+
+
+    def _asset_hurdle_series(self, cols) -> pd.Series:
+        """
+        Per-ticker hurdle h_i (already decimal per month) from self.asset_yield_adj.
+        """
+        return pd.Series({c: self.asset_yield_adj.get(c.Value, 0.0) for c in cols}, dtype=float)
+
+    def _compute_adj_yields(self, closes_m: pd.DataFrame, winsorize: bool = False):
+        """
+        Compute value score V_{i,t} = Y_{i,t} - r^f_{c(i),t} - h_i at month ends.
+
+        Returns a dict:
+        'Y_panel'   : TTM distribution yield (month-end) per asset
+        'Vbar_panel': Y - rf
+        'V_panel'   : (Y - rf) - hurdle
+        'V_t'       : current cross-section Series (last row of V_panel)
+        """
+        cols = list(closes_m.columns)
+        idx  = closes_m.index
+
+        # 1) TTM distribution yield proxy: Y_{i,t}
+        Y_panel = self._rolling_ttm_div_yield(idx, cols)
+
+        # 2) rf panel aligned by asset bucket (US/UK/JP/DE; EM→US)
+        if not hasattr(self, "rf_m"):
+            self._init_rf_panel_placeholder(closes_m)
+        rf_panel = self._rf_per_asset_panel(idx, cols)
+
+        # 3) Cash (BIL): set Y to rf directly (already risk-free)
+        if any(c.Value == "BIL" for c in closes_m.columns):
+            for c in closes_m.columns:
+                if c.Value == "BIL":
+                    Y_panel[c] = rf_panel[c]
+
+        # 4) \bar V = Y - rf
+        Vbar_panel = (Y_panel - rf_panel)
+
+        # 5) subtract per-ticker hurdles h_i (already decimals)
+        h = pd.Series({c: self.asset_yield_adj.get(c.Value, 0.0) for c in cols}, dtype=float)
+        V_panel = Vbar_panel - h
+
+        # 6) current cross-section
+        V_t = V_panel.iloc[-1].dropna()
+        if winsorize:
+            V_t = self._winsorize_cs(V_t)
+
+        return {
+            "Y_panel": Y_panel,
+            "Vbar_panel": Vbar_panel,
+            "V_panel": V_panel,
+            "V_t": V_t
+        }
+
+
+    # remove outlier 
+    def _winsorize_cs(self, s: pd.Series, p_low=0.01, p_high=0.99) -> pd.Series:
+        """Cross-sectional winsorization at percentiles (applied per month)."""
+        if s.count() < 3:
+            return s  # too few names, skip
+        lo = s.quantile(p_low)
+        hi = s.quantile(p_high)
+        return s.clip(lower=lo, upper=hi)
+
+    def _is_month_end_bar(self):
+        # EXERCISE 12 TODO: check if today is the end of the month for rebalancing
+        next_trading_day = self.Time + timedelta(days=1)  
+        return self.Time.month != next_trading_day.month
+
+    def _warmup_history(self):
+        # pull daily history sufficient to build 12-1 momentum at first rebalance
+        # we'll resample to month-ends later.
+        lookback_days = 260
+        hist = self.History(self.symbols, lookback_days, Resolution.Daily)
+        # the multi-index columns are (symbol, field); take 'close'
+        self.hist = hist['close'].unstack(level=0).dropna(how="all")
