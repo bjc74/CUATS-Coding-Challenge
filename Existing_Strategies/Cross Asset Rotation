@@ -9,7 +9,8 @@ from sklearn.preprocessing import StandardScaler
 class AIStocksBondsRotationAlgorithm(QCAlgorithm):
 
     def initialize(self):
-        self.set_start_date(self.end_date - timedelta(5*365))
+        self.SetStartDate(2014, 1, 1)
+        self.SetEndDate(2024, 12, 31)
         self.settings.daily_precise_end_time = False
         self.settings.seed_initial_prices = True
 

@@ -3,7 +3,8 @@ from AlgorithmImports import *
 class VolatilityRiskPremiumEffect(QCAlgorithm):
 
     def Initialize(self):
-        self.SetStartDate(2012, 1, 1)
+        self.SetStartDate(2014, 1, 1)
+        self.SetEndDate(2024, 12, 31)
         self.SetCash(100000)
         
         #TODO: Exercise 1.1

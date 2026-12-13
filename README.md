@@ -1,5 +1,5 @@
 # CUATS Coding Challenge
-Added all strategies here and backtested them over default Jan 2014-Dec 2024 period
+Added all strategies here and backtested them over Jan 2014-Dec 2024 period(changed the actual strategy period in order for it to be same for each)
 
 Results + Descritptions:
 Momentum Strategy  - The momentum strategy buys assets with the strongest past return (12-month or 1-month) and
@@ -16,10 +16,10 @@ Monthly Macro Factor Cross-Asset Rotation
 
 The strategy is a monthly, macro factor driven cross asset rotation that allocates capital to the subset of SPY (US equities), GLD (gold), BND (US aggregate bonds), and BTCUSD (bitcoin) expected to deliver positive returns over the next 21 trading days.
 
-Sharpe Ratio	0.803
-Alpha	0.122
-Net Profit (%)	+209.29%
-Drawdown (%)	13.900%
+Sharpe Ratio	0.775
+Alpha	0.069
+Net Profit (%)	+683.41%
+Drawdown (%)	41.900%
 
 VIX trading strategies using long positions in VIX options because of the limited risk associated with a VIX options holding (compared with a high risk associated with a holding of VIX futures)
 

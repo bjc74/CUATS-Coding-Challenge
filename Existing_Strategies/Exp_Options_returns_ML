@@ -10,8 +10,8 @@ class ExpectedOptionsReturnPredictabilityAlgorithm(QCAlgorithm):
     def Initialize(self):
         # **Change 1: Adjusted Start Date**
         # Set backtest dates and initial capital
-        self.SetStartDate(2017, 1, 1)    # Adjusted start date to 2017
-        self.SetEndDate(2024, 10, 12)
+        self.SetStartDate(2014, 1, 1)
+        self.SetEndDate(2024, 12, 31)
         self.SetCash(100000)
 
         # **Define self.symbols Before Use**
